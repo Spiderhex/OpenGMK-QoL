@@ -1,6 +1,6 @@
 use crate::game::recording::{
     console::ConsoleWindow, input_edit::InputEditWindow, keybinds::KeybindWindow, macro_window::MacroWindow,
-    objects_window::ObjectsWindow, window::Openable, UIState,
+    objects_window::ObjectsWindow, watch_window::WatchWindow, window::Openable, UIState,
 };
 
 impl UIState<'_> {
@@ -73,6 +73,7 @@ impl UIState<'_> {
                         single ObjectsWindow,
                         multi ConsoleWindow,
                         multi MacroWindow,
+                        single WatchWindow,
                     }
 
                     open_menu_token.end();

@@ -11,12 +11,14 @@ mod objects_window;
 mod popup_dialog;
 mod savestate_window;
 mod set_mouse_dialog;
+mod watch_window;
 mod window;
 
 use crate::{
     game::{
         recording::{
             instance_report::InstanceReport,
+            watch_window::{WatchList, WatchWindow},
             window::{EmulatorContext, Openable, Window},
         },
         replay::{self, Replay},
@@ -121,6 +123,9 @@ struct UIState<'g> {
 
     /// Cached reports on the current state of any instances the user is "watching"
     instance_reports: Vec<(i32, Option<InstanceReport>)>,
+
+    /// Variables shown in the watch window
+    watch_list: WatchList,
 
     /// Until which frame the game should advance
     run_until_frame: Option<usize>,
@@ -777,6 +782,7 @@ impl Game {
         keybind_path.push("keybindings.cfg");
 
         let instance_reports = config.watched_ids.iter().map(|id| (*id, InstanceReport::new(&*self, *id))).collect();
+        let watch_list = WatchList::load(&project_path, self);
         let keybindings = keybinds::Keybindings::from_file_or_default(&keybind_path);
 
         let mut windows: Vec<(Box<dyn Window>, bool)> = vec![
@@ -832,6 +838,7 @@ impl Game {
             grid_colour: GRID_COLOUR_GOOD,
             grid_colour_background: CLEAR_COLOUR_GOOD,
             instance_reports,
+            watch_list,
             new_rand: None,
             save_paths,
             keybind_path,
@@ -1091,6 +1098,7 @@ impl UIState<'_> {
             renderer_state: &mut self.game_renderer_state,
             save_buffer: &mut self.lz4_buffer,
             instance_reports: &mut self.instance_reports,
+            watch_list: &mut self.watch_list,
 
             clean_state: &mut self.clean_state,
             run_until_frame: &mut self.run_until_frame,
@@ -1192,6 +1200,12 @@ impl UIState<'_> {
         }
 
         self.windows.retain(|(win, _)| win.is_open());
+
+        if std::mem::take(&mut self.watch_list.open_window)
+            && !self.windows.iter().any(|(win, _)| win.window_type_self() == WatchWindow::window_type())
+        {
+            self.windows.push((Box::new(WatchWindow::open(0)), false));
+        }
 
         true
     }

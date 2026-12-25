@@ -339,6 +339,7 @@ impl ControlWindow {
         *info.new_mouse_pos = None;
 
         info.update_instance_reports();
+        info.watch_list.refresh(info.game);
     }
 
     fn update_keyboard_state(&self, keyboard_state: &mut [KeyState; 256], frame: &mut Frame) {
