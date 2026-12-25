@@ -278,6 +278,15 @@ impl MacroWindow {
                 },
             };
         }
+
+        // next_token() also returns None if there's something it doesn't recognize, don't just ignore the rest then
+        if let Some(chr) = chars.peek().copied() {
+            token = chr.to_string();
+            unexpected_token!("Unexpected character '{}'");
+        } else if !token.is_empty() {
+            unexpected_token!("Incomplete token '{}' at the end");
+        }
+
         if state_change.is_some() {
             changes.push(state_change.unwrap());
         }
@@ -329,7 +338,7 @@ impl MacroWindow {
                         }
                     },
                     Some(TokenType::Modifier) => {
-                        if *chr == 'P' || *chr == 'R' {
+                        if matches!(chr, 'P' | 'R' | 'H' | 'N') {
                             push_char!();
                         } else {
                             tt = None;
@@ -631,11 +640,16 @@ impl Button {
 mod tests {
     use super::*;
 
-    fn parse(text: &str) -> Vec<Vec<(usize, Option<KeyState>)>> {
+    fn run(text: &str) -> MacroWindow {
         let mut window = MacroWindow::new();
         window.run_macro = true;
         window.macro_string = text.to_owned();
         window.update_macro();
+        window
+    }
+
+    fn parse(text: &str) -> Vec<Vec<(usize, Option<KeyState>)>> {
+        let window = run(text);
         assert!(window.run_macro, "{}", window.info_text);
         window
             .input_frames
@@ -660,6 +674,40 @@ mod tests {
             "\r\n\tRightArrow (P)\r\n,Shift\r\n(PR)>>\r\n\r\n.>Z(R)",
         ] {
             assert!(parse(text) == expected, "{:?}", text);
+        }
+    }
+
+    #[test]
+    fn modifiers() {
+        let states = [
+            ("N", KeyState::Neutral),
+            ("P", KeyState::NeutralWillPress),
+            ("PR", KeyState::NeutralWillDouble),
+            ("PRP", KeyState::NeutralWillTriple),
+            ("H", KeyState::Held),
+            ("R", KeyState::NeutralWillCactus),
+            ("RP", KeyState::HeldWillDouble),
+            ("RPR", KeyState::HeldWillTriple),
+        ];
+        for (modifier, state) in states {
+            let expected = vec![vec![(Button::Z as usize, Some(state))], vec![(Button::X as usize, None)]];
+            assert!(parse(&format!("Z({})>X", modifier)) == expected, "{}", modifier);
+        }
+    }
+
+    #[test]
+    fn invalid_macros() {
+        for (text, error) in [
+            ("Z>?>X", "Unexpected character '?'"),
+            ("Z?>X", "Unexpected character '?'"),
+            ("Z(X)>X", "Unexpected character 'X'"),
+            ("Z>X(P", "Incomplete token '(P' at the end"),
+            ("Z(HP)>X", "Unknown modifier token '(HP)'"),
+            ("Z>Nope", "Couldn't identify button 'Nope'"),
+        ] {
+            let window = run(text);
+            assert!(!window.run_macro, "{}", text);
+            assert_eq!(window.info_text, error);
         }
     }
 }
