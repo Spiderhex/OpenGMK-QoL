@@ -6,6 +6,7 @@ use crate::{
     },
     input::Button,
 };
+use imgui::Condition;
 
 pub struct MacroWindow {
     macro_string: String,
@@ -67,6 +68,8 @@ impl Openable<Self> for MacroWindow {
 
 // Macro window
 impl MacroWindow {
+    const MIN_TEXTBOX_LINES: f32 = 3.0;
+
     pub fn new() -> Self {
         MacroWindow {
             macro_string: String::with_capacity(256),
@@ -86,13 +89,29 @@ impl MacroWindow {
         let config = &info.config;
         let frame = info.frame;
 
+        // The checkboxes and the text below the textbox
+        let controls_height = frame.frame_height_with_spacing() + frame.text_line_height_with_spacing();
+        // Textbox padding is the difference between the height of a single line textbox and its text
+        let textbox_padding = frame.frame_height() - frame.text_line_height();
+        let min_textbox_height = frame.text_line_height() * Self::MIN_TEXTBOX_LINES + textbox_padding;
+        // Existing projects have stored a window size from when the textbox only had a single line
+        let min_window_height =
+            info.win_frame_height + info.win_padding.1 * 2.0 + min_textbox_height + controls_height;
+
+        let window = frame
+            .window(self.name())
+            .size([300.0, 200.0], Condition::FirstUseEver)
+            .size_constraints([0.0, min_window_height], [f32::MAX, f32::MAX]);
+
         let mut is_open = self.is_open;
-        frame.window(self.name()).opened(&mut is_open).build(|| {
-            let window_size = frame.window_size();
-            let content_position = frame.window_content_region_min();
-            frame.set_next_item_width(window_size[0] - content_position[0] * 2.0);
-            frame.input_text(&"##macroinput", &mut self.macro_string).read_only(self.run_macro).build();
-            if frame.is_item_focused() {
+        window.opened(&mut is_open).build(|| {
+            let [width, height] = frame.content_region_avail();
+            let textbox_height = f32::max(height - controls_height, min_textbox_height);
+            frame
+                .input_text_multiline("##macroinput", &mut self.macro_string, [width, textbox_height])
+                .read_only(self.run_macro)
+                .build();
+            if frame.is_item_focused() || frame.is_item_active() {
                 info.keybindings.disable_bindings();
             }
 
@@ -181,7 +200,8 @@ impl MacroWindow {
             }};
         }
 
-        let mut chars = self.macro_string.chars().peekable();
+        // Whitespace has no meaning, so that macros can be split into multiple lines
+        let mut chars = self.macro_string.chars().filter(|c| !c.is_whitespace()).peekable();
         while let Some(next_tt) = self.next_token(&mut chars, &mut token) {
             match next_tt {
                 TokenType::Key => {
@@ -268,7 +288,7 @@ impl MacroWindow {
 
     fn next_token(
         &self,
-        chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+        chars: &mut std::iter::Peekable<impl Iterator<Item = char>>,
         token: &mut String,
     ) -> Option<TokenType> {
         let mut tt: Option<TokenType> = None;
@@ -603,6 +623,43 @@ impl Button {
             "Pa1" => Some(Self::Pa1),
             "OemClear" => Some(Self::OemClear),
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Vec<Vec<(usize, Option<KeyState>)>> {
+        let mut window = MacroWindow::new();
+        window.run_macro = true;
+        window.macro_string = text.to_owned();
+        window.update_macro();
+        assert!(window.run_macro, "{}", window.info_text);
+        window
+            .input_frames
+            .iter()
+            .map(|frame| {
+                let changes = frame.iter().map(|change| match change {
+                    StateChange::Click(key) => (*key, None),
+                    StateChange::ChangeTo(key, state) => (*key, Some(*state)),
+                });
+                changes.collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn whitespace_is_ignored() {
+        let expected = parse("RightArrow(P),Shift(PR)>>.>Z(R)");
+        assert_eq!(expected.len(), 4);
+        for text in [
+            "RightArrow(P), Shift(PR) > > . > Z(R)",
+            "RightArrow(P),Shift(PR)>\n>\n.>\nZ(R)\n",
+            "\r\n\tRightArrow (P)\r\n,Shift\r\n(PR)>>\r\n\r\n.>Z(R)",
+        ] {
+            assert!(parse(text) == expected, "{:?}", text);
         }
     }
 }
