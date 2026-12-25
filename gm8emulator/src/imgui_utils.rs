@@ -1,6 +1,6 @@
 use crate::types::Colour;
 use clipboard::{ClipboardContext, ClipboardProvider};
-use imgui::{self, ImColor32, TableColumnSetup, WindowToken};
+use imgui::{self, internal::RawCast, ImColor32, TableColumnSetup, WindowToken};
 
 #[derive(Clone, Copy)]
 pub struct Vec2<T>(pub T, pub T);
@@ -348,30 +348,47 @@ impl UiCustomFunction for imgui::Ui {
 }
 
 pub trait IoCustomFunctions {
+    /// Releases all keys and mouse buttons. Has to be called when the window loses focus, since the events for
+    /// releasing them get sent to another window. Otherwise Alt would stay held after using Alt+Tab, and shortcuts like
+    /// Ctrl+V don't do anything while other modifiers are held.
     fn clear_inputs(&mut self);
 }
 
 impl IoCustomFunctions for imgui::Io {
     fn clear_inputs(&mut self) {
-        self.keys_down = [false; c::ImGuiKey_COUNT as usize];
-        self.mouse_down = [false; 5];
+        // This gets queued like the key events, so it also applies to keys that were pressed right before it.
+        unsafe { c::ImGuiIO_AddFocusEvent(self.raw_mut(), false) };
     }
 }
+
 pub struct EmuClipboardProvider;
+
+impl EmuClipboardProvider {
+    /// Other programs can prevent access to the clipboard for a short time on Windows, so try it more than once.
+    fn access_clipboard<T>(
+        mut access: impl FnMut(&mut ClipboardContext) -> Result<T, Box<dyn std::error::Error>>,
+    ) -> Option<T> {
+        const ATTEMPTS: usize = if cfg!(target_os = "windows") { 10 } else { 1 };
+        for i in 0..ATTEMPTS {
+            if i > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if let Ok(value) = ClipboardProvider::new().and_then(|mut ctx| access(&mut ctx)) {
+                return Some(value);
+            }
+        }
+        None
+    }
+}
+
 impl imgui::ClipboardBackend for EmuClipboardProvider {
     fn get(&mut self) -> Option<String> {
-        if let Ok(ctx) = ClipboardProvider::new() {
-            let mut ctx: ClipboardContext = ctx;
-            ctx.get_contents().ok()
-        } else {
-            None
-        }
+        Self::access_clipboard(|ctx| ctx.get_contents())
     }
 
     fn set(&mut self, value: &str) {
-        if let Ok(ctx) = ClipboardProvider::new() {
-            let mut ctx: ClipboardContext = ctx;
-            ctx.set_contents(value.to_owned()).unwrap();
+        if Self::access_clipboard(|ctx| ctx.set_contents(value.to_owned())).is_none() {
+            println!("Warning: Couldn't copy to the clipboard");
         }
     }
 }
