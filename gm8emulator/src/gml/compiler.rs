@@ -440,6 +440,11 @@ impl Compiler {
         }
     }
 
+    /// The number of unique fieldnames. This is the only thing that can still change after loading the game.
+    pub fn field_count(&self) -> usize {
+        self.fields.len()
+    }
+
     pub fn get_script_id(&mut self, name: &[u8]) -> Option<usize> {
         self.script_names.get(name).copied()
     }

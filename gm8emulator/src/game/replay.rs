@@ -223,6 +223,14 @@ impl Replay {
     }
 
     // Returns whether this replay begins the same way as the other one.
+    /// Same as contains_part(), but without making a copy
+    pub fn starts_with(&self, other: &Replay) -> bool {
+        self.start_time == other.start_time
+            && self.start_seed == other.start_seed
+            && self.startup_events == other.startup_events
+            && self.frames.starts_with(&other.frames)
+    }
+
     pub fn contains_part(&self, other: &Replay) -> bool {
         if self.frame_count() > other.frame_count() {
             let mut part = self.clone();

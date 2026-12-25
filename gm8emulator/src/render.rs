@@ -22,10 +22,10 @@ pub enum Scaling {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SavedTexture {
-    width: i32,
-    height: i32,
-    pixels: Box<[u8]>,
-    zbuf: Option<Box<[f32]>>,
+    pub width: i32,
+    pub height: i32,
+    pub pixels: Box<[u8]>,
+    pub zbuf: Option<Box<[f32]>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -344,8 +344,17 @@ pub trait RendererTrait {
     fn stored_zbuffer(&self) -> Box<[f32]>;
     fn set_stored(&mut self, rgba: Box<[u8]>, zbuf: Box<[f32]>, fb_w: u32, fb_h: u32);
 
+    /// Whether the depth buffer was ever used. If not, it doesn't contain anything useful.
+    fn is_depth_used(&self) -> bool;
+
+    fn dump_dynamic_texture(&self, index: usize) -> Option<SavedTexture>;
     fn dump_dynamic_textures(&self) -> Vec<Option<SavedTexture>>;
     fn upload_dynamic_textures(&mut self, textures: &[Option<SavedTexture>]);
+
+    /// Gets a number for each dynamic texture which is different for each texture and changes when it gets modified.
+    fn dynamic_texture_versions(&self) -> Vec<Option<u64>>;
+    /// Like upload_dynamic_textures(), but only for the given ones. The others must already have the right version.
+    fn restore_dynamic_textures(&mut self, versions: &[Option<u64>], changed: &[(usize, Option<SavedTexture>)]);
 
     fn create_sprite_colour(&mut self, width: i32, height: i32, col: Colour) -> Result<AtlasRef, String>;
     fn create_surface(&mut self, w: i32, h: i32, has_zbuffer: bool) -> Result<AtlasRef, String>;
@@ -912,6 +921,22 @@ impl Renderer {
 
     pub fn set_stored(&mut self, rgba: Box<[u8]>, zbuf: Box<[f32]>, fb_w: u32, fb_h: u32) {
         self.0.set_stored(rgba, zbuf, fb_w, fb_h)
+    }
+
+    pub fn is_depth_used(&self) -> bool {
+        self.0.is_depth_used()
+    }
+
+    pub fn dump_dynamic_texture(&self, index: usize) -> Option<SavedTexture> {
+        self.0.dump_dynamic_texture(index)
+    }
+
+    pub fn dynamic_texture_versions(&self) -> Vec<Option<u64>> {
+        self.0.dynamic_texture_versions()
+    }
+
+    pub fn restore_dynamic_textures(&mut self, versions: &[Option<u64>], changed: &[(usize, Option<SavedTexture>)]) {
+        self.0.restore_dynamic_textures(versions, changed)
     }
 
     pub fn dump_dynamic_textures(&self) -> Vec<Option<SavedTexture>> {

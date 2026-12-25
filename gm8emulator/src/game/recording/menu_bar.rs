@@ -1,6 +1,6 @@
 use crate::game::recording::{
     console::ConsoleWindow, input_edit::InputEditWindow, keybinds::KeybindWindow, macro_window::MacroWindow,
-    objects_window::ObjectsWindow, watch_window::WatchWindow, window::Openable, UIState,
+    objects_window::ObjectsWindow, rewind_window::RewindWindow, watch_window::WatchWindow, window::Openable, UIState,
 };
 
 impl UIState<'_> {
@@ -71,6 +71,7 @@ impl UIState<'_> {
                         single KeybindWindow,
                         single InputEditWindow,
                         single ObjectsWindow,
+                        single RewindWindow,
                         multi ConsoleWindow,
                         multi MacroWindow,
                         single WatchWindow,

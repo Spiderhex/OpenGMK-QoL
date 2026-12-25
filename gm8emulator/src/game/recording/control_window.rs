@@ -59,6 +59,11 @@ impl Window for ControlWindow {
                 self.advance_frame(info);
             }
 
+            // The key is also needed for typing text
+            if info.keybind_pressed(Binding::Rewind) && !info.frame.io().want_text_input {
+                info.rewind_frame();
+            }
+
             if (info.frame.button_with_size("Quick Save", [content_width, 20.0])
                 || info.keybind_pressed(Binding::Quicksave)
               ) && *info.game_running
@@ -252,6 +257,12 @@ impl ControlWindow {
     }
 
     fn advance_frame(&mut self, info: &mut EmulatorContext) {
+        if let Err(error) =
+            info.rewind.push(info.game, info.renderer_state, info.config.current_frame, *info.clean_state)
+        {
+            *info.err_string = Some(format!("Failed to keep the state of this frame for rewinding: {}", error));
+        }
+
         info.game.input.mouse_step();
 
         let frame: &mut Frame;

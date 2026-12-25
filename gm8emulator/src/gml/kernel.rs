@@ -20,6 +20,7 @@ use crate::{
     instance::{Field, Instance, InstanceState},
     math::Real,
     render::{BlendType, Fog, Light, Renderer, Scaling},
+    shared::Shared,
     tile::Tile,
 };
 use image::RgbaImage;
@@ -8262,7 +8263,7 @@ impl Game {
         let (dst_id, src_id) = expect_args!(args, [int, int])?;
         if let Some(src) = self.assets.sprites.get_asset(src_id) {
             let src_frames = src.frames.clone();
-            if let Some(dst) = self.assets.sprites.get_asset_mut(dst_id) {
+            if let Some(dst) = self.assets.sprites.get_asset_mut(dst_id).map(|x| x.as_mut()) {
                 for (dst_frame, src_frame) in dst.frames.iter_mut().zip(src_frames.iter().cycle()) {
                     let src_data = self.renderer.dump_sprite(src_frame.atlas_ref);
                     let mut dst_data = self.renderer.dump_sprite(dst_frame.atlas_ref);
@@ -8337,7 +8338,7 @@ impl Game {
                 .map_err(|e| gml::Error::FunctionError("sprite_create_from_screen".into(), e.into()))?,
         }];
         let sprite_id = self.assets.sprites.len();
-        self.assets.sprites.push(Some(Box::new(asset::Sprite {
+        self.assets.sprites.push(Some(Shared::new(asset::Sprite {
             name: format!("__newsprite{}", sprite_id).into(),
             frames,
             bbox_left: colliders[0].bbox_left,
@@ -8377,7 +8378,7 @@ impl Game {
                 );
             }
             images.push(image);
-            let sprite = self.assets.sprites.get_asset_mut(sprite_id).unwrap();
+            let sprite = self.assets.sprites.get_asset_mut(sprite_id).unwrap().as_mut();
             sprite.colliders = asset::sprite::make_colliders_precise(&images, 0, sprite.per_frame_colliders);
             sprite.bbox_left = sprite.colliders.iter().map(|c| c.bbox_left).min().unwrap();
             sprite.bbox_top = sprite.colliders.iter().map(|c| c.bbox_top).min().unwrap();
@@ -8437,7 +8438,7 @@ impl Game {
                     .map_err(|e| gml::Error::FunctionError("sprite_create_from_surface".into(), e.into()))?,
             }];
             let sprite_id = self.assets.sprites.len();
-            self.assets.sprites.push(Some(Box::new(asset::Sprite {
+            self.assets.sprites.push(Some(Shared::new(asset::Sprite {
                 name: format!("__newsprite{}", sprite_id).into(),
                 frames,
                 bbox_left: colliders[0].bbox_left,
@@ -8484,7 +8485,7 @@ impl Game {
                     );
                 }
                 images.push(image);
-                let sprite = self.assets.sprites.get_asset_mut(sprite_id).unwrap();
+                let sprite = self.assets.sprites.get_asset_mut(sprite_id).unwrap().as_mut();
                 sprite.colliders = asset::sprite::make_colliders_precise(&images, 0, sprite.per_frame_colliders);
                 sprite.bbox_left = sprite.colliders.iter().map(|c| c.bbox_left).min().unwrap();
                 sprite.bbox_top = sprite.colliders.iter().map(|c| c.bbox_top).min().unwrap();
@@ -8551,7 +8552,7 @@ impl Game {
             })
             .collect::<gml::Result<_>>()?;
         let sprite_id = self.assets.sprites.len();
-        self.assets.sprites.push(Some(Box::new(asset::Sprite {
+        self.assets.sprites.push(Some(Shared::new(asset::Sprite {
             name: format!("__newsprite{}", sprite_id).into(),
             frames,
             bbox_left: colliders[0].bbox_left,
@@ -8603,7 +8604,7 @@ impl Game {
                     })
                 })
                 .collect::<gml::Result<_>>()?;
-            *sprite = Box::new(asset::Sprite {
+            *sprite = Shared::new(asset::Sprite {
                 name: sprite.name.clone(),
                 frames,
                 bbox_left: colliders[0].bbox_left,
@@ -8674,7 +8675,7 @@ impl Game {
                         })
                     })
                     .collect::<gml::Result<_>>()?;
-                self.assets.sprites[dst_id as usize] = Some(Box::new(asset::Sprite {
+                self.assets.sprites[dst_id as usize] = Some(Shared::new(asset::Sprite {
                     name: src.name.clone(),
                     frames,
                     colliders: src.colliders.clone(),
@@ -8835,8 +8836,9 @@ impl Game {
             Some((Some(atlas_ref), w)) => (self.renderer.dump_sprite(atlas_ref), w),
             _ => return Ok(Default::default()),
         };
+        let dst_bg = self.assets.backgrounds.get_asset_mut(dst_id).map(|bg| bg.as_mut());
         if let Some((Some(atlas_ref), dst_w, dst_h)) =
-            self.assets.backgrounds.get_asset_mut(dst_id).map(|bg| (bg.atlas_ref.as_mut(), bg.width, bg.height))
+            dst_bg.map(|bg| (bg.atlas_ref.as_mut(), bg.width, bg.height))
         {
             let mut dst = self.renderer.dump_sprite(*atlas_ref);
             self.renderer.delete_sprite(*atlas_ref);
@@ -8875,7 +8877,7 @@ impl Game {
         let mut image = RgbaImage::from_vec(width as _, height as _, rgba.into_vec()).unwrap();
         asset::sprite::process_image(&mut image, removeback, smooth, true);
         let background_id = self.assets.backgrounds.len();
-        self.assets.backgrounds.push(Some(Box::new(asset::Background {
+        self.assets.backgrounds.push(Some(Shared::new(asset::Background {
             name: format!("__newbackground{}", background_id).into(),
             width: width as _,
             height: height as _,
@@ -8903,7 +8905,7 @@ impl Game {
             let mut image = RgbaImage::from_vec(width as _, height as _, rgba.into_vec()).unwrap();
             asset::sprite::process_image(&mut image, removeback, smooth, true);
             let background_id = self.assets.backgrounds.len();
-            self.assets.backgrounds.push(Some(Box::new(asset::Background {
+            self.assets.backgrounds.push(Some(Shared::new(asset::Background {
                 name: format!("__newbackground{}", background_id).into(),
                 width: width as _,
                 height: height as _,
@@ -8925,7 +8927,7 @@ impl Game {
     pub fn background_create_color(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (w, h, col) = expect_args!(args, [int, int, int])?;
         let background_id = self.assets.backgrounds.len();
-        self.assets.backgrounds.push(Some(Box::new(asset::Background {
+        self.assets.backgrounds.push(Some(Shared::new(asset::Background {
             name: format!("__newbackground{}", background_id).into(),
             width: w as _,
             height: h as _,
@@ -8960,7 +8962,7 @@ impl Game {
             .upload_sprite(image.into_raw().into_boxed_slice(), width as _, height as _, 0, 0)
             .map_err(|e| gml::Error::FunctionError("background_add".into(), e.into()))?;
         let background_id = self.assets.backgrounds.len();
-        self.assets.backgrounds.push(Some(Box::new(asset::Background {
+        self.assets.backgrounds.push(Some(Shared::new(asset::Background {
             name: format!("__newbackground{}", background_id).into(),
             width,
             height,
@@ -9038,7 +9040,7 @@ impl Game {
                 .map_err(|e| gml::Error::FunctionError("background_duplicate".into(), e.into()))?;
             let dst_id = self.assets.backgrounds.len();
             let (width, height) = (src.width, src.height);
-            self.assets.backgrounds.push(Some(Box::new(asset::Background {
+            self.assets.backgrounds.push(Some(Shared::new(asset::Background {
                 name: format!("__newbackground{}", dst_id).into(),
                 width,
                 height,
@@ -9067,7 +9069,7 @@ impl Game {
                     ),
                     None => None,
                 };
-                self.assets.backgrounds[dst_id as usize] = Some(Box::new(asset::Background {
+                self.assets.backgrounds[dst_id as usize] = Some(Shared::new(asset::Background {
                     atlas_ref: dst_atlref,
                     width: src.width,
                     height: src.height,
@@ -9156,7 +9158,7 @@ impl Game {
             },
             _ => return Ok((-1).into()),
         };
-        self.assets.sounds.push(Some(Box::new(asset::Sound {
+        self.assets.sounds.push(Some(Shared::new(asset::Sound {
             name: format!("__newsound{}", sound_id).into(),
             handle,
             gml_kind: kind.into(),
@@ -9269,7 +9271,7 @@ impl Game {
             let font_id = self.assets.fonts.len();
             let first = first.clamp(0, 255) as _;
             let last = (first as usize + chars.len() - 1).min(255) as _;
-            self.assets.fonts.push(Some(Box::new(asset::Font {
+            self.assets.fonts.push(Some(Shared::new(asset::Font {
                 name: format!("__newfont{}", font_id).into(),
                 sys_name: "".into(),
                 charset: 1,
@@ -9513,7 +9515,7 @@ impl Game {
     pub fn path_add(&mut self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
         let path_id = self.assets.paths.len();
-        self.assets.paths.push(Some(Box::new(asset::Path {
+        self.assets.paths.push(Some(Shared::new(asset::Path {
             name: format!("__newpath{}", path_id).into(),
             points: Vec::new(),
             control_nodes: Default::default(),
@@ -9705,7 +9707,7 @@ impl Game {
     pub fn timeline_add(&mut self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
         let idx = self.assets.timelines.len();
-        self.assets.timelines.push(Some(Box::new(asset::Timeline {
+        self.assets.timelines.push(Some(Shared::new(asset::Timeline {
             name: format!("__newtimeline{}", idx).into(),
             moments: Default::default(),
         })));
@@ -9737,8 +9739,10 @@ impl Game {
 
     pub fn timeline_moment_clear(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (timeline, moment) = expect_args!(args, [int, int])?;
-        if let Some(timeline) = self.assets.timelines.get_asset(timeline) {
-            timeline.moments.borrow_mut().remove(&moment);
+        if let Some(timeline) = self.assets.timelines.get_asset_mut(timeline) {
+            // Accessing this mutably makes it possible to tell that the timeline was modified
+            let moments = &mut timeline.moments;
+            moments.borrow_mut().remove(&moment);
         }
         Ok(Default::default())
     }
@@ -9746,13 +9750,15 @@ impl Game {
     pub fn timeline_moment_add(&mut self, args: &[Value]) -> gml::Result<Value> {
         let (timeline, moment, code) = expect_args!(args, [int, int, bytes])?;
         // Note: GM8 does not attempt to compile the string if the timeline doesn't exist
-        if let Some(timeline) = self.assets.timelines.get_asset(timeline) {
+        if let Some(timeline) = self.assets.timelines.get_asset_mut(timeline) {
             let instrs = self
                 .compiler
                 .compile(code.as_ref())
                 .map_err(|e| gml::Error::FunctionError("timeline_moment_add".into(), e.message))?;
 
-            timeline.moments.borrow_mut().entry(moment).or_insert(Default::default()).borrow_mut().push_code(instrs);
+            // Accessing this mutably makes it possible to tell that the timeline was modified
+            let moments = &mut timeline.moments;
+            moments.borrow_mut().entry(moment).or_insert(Default::default()).borrow_mut().push_code(instrs);
         }
         Ok(Default::default())
     }
@@ -9933,7 +9939,7 @@ impl Game {
         expect_args!(args, [])?;
         let id = self.assets.objects.len() as i32;
         let children = Default::default();
-        let object = Box::new(asset::Object {
+        let object = Shared::new(asset::Object {
             name: format!("__newobject{}", id).into(),
             solid: false,
             visible: true,
@@ -10120,7 +10126,7 @@ impl Game {
     pub fn room_add(&mut self, args: &[Value]) -> gml::Result<Value> {
         expect_args!(args, [])?;
         let room_id = self.assets.rooms.len();
-        self.assets.rooms.push(Some(Box::new(asset::Room {
+        self.assets.rooms.push(Some(Shared::new(asset::Room {
             name: format!("__newroom{}", room_id).into(),
             caption: "".into(),
             width: 640,

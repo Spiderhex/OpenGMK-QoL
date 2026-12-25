@@ -10,6 +10,7 @@ mod instance;
 mod instancelist;
 mod math;
 mod render;
+mod shared;
 mod tile;
 mod types;
 mod util;

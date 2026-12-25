@@ -8,6 +8,7 @@ use crate::{
             KeyState, ProjectConfig, WindowKind,
         },
         replay::{FrameRng, Replay},
+        rewind::Rewind,
         savestate::{self, SaveState},
         Game,
     },
@@ -41,6 +42,7 @@ pub struct EmulatorContext<'a> {
 
     pub clean_state: &'a mut bool,
     pub run_until_frame: &'a mut Option<usize>,
+    pub rewind: &'a mut Rewind,
 
     pub save_paths: &'a mut Vec<PathBuf>,
     pub fps_text: &'a String,
@@ -246,14 +248,9 @@ impl EmulatorContext<'_> {
         *self.clean_state = state.clean_state;
         let (new_replay, new_renderer_state) = state.load_into(self.game);
         *self.renderer_state = new_renderer_state;
+        self.rewind.savestate_loaded(new_replay.frame_count(), self.replay.starts_with(&new_replay));
 
-        for (i, state) in self.keyboard_state.iter_mut().enumerate() {
-            *state = if self.game.input.keyboard_check_direct(i as u8) { KeyState::Held } else { KeyState::Neutral };
-        }
-        for (i, state) in self.mouse_state.iter_mut().enumerate() {
-            *state = if self.game.input.mouse_check_button(i as i8 + 1) { KeyState::Held } else { KeyState::Neutral };
-        }
-
+        self.update_input_states();
         self.clear_context_menu();
         *self.new_rand = None;
         *self.new_mouse_pos = None;
@@ -275,6 +272,53 @@ impl EmulatorContext<'_> {
 
         self.update_instance_reports();
         self.watch_list.refresh(self.game);
+    }
+
+    /// Goes back to the previous frame, if its state is still available. The recording itself isn't changed by this.
+    pub fn rewind_frame(&mut self) {
+        if !*self.startup_successful {
+            return;
+        }
+
+        *self.run_until_frame = None;
+        let is_new_rerecord = !self.rewind.is_rewinding;
+        match self.rewind.go_back(self.game, self.config.current_frame) {
+            Some(Ok(state)) => {
+                self.config.current_frame = state.frame;
+                *self.clean_state = state.clean_state;
+                *self.renderer_state = state.renderer_state;
+
+                self.update_input_states();
+                self.clear_context_menu();
+                *self.new_rand = None;
+                *self.new_mouse_pos = None;
+                *self.err_string = None;
+                *self.game_running = true;
+
+                // Going back multiple frames in a row is only a single re-record
+                if is_new_rerecord {
+                    self.config.rerecords += 1;
+                    self.config.save();
+                }
+                self.update_instance_reports();
+                self.watch_list.refresh(self.game);
+            },
+            Some(Err(error)) => {
+                *self.err_string = Some(format!("Failed to rewind: {}\n\nPlease load a savestate.", error));
+                *self.game_running = false;
+            },
+            None => (),
+        }
+    }
+
+    /// Updates the state of all keys and mouse buttons to what they are in the game
+    fn update_input_states(&mut self) {
+        for (i, state) in self.keyboard_state.iter_mut().enumerate() {
+            *state = if self.game.input.keyboard_check_direct(i as u8) { KeyState::Held } else { KeyState::Neutral };
+        }
+        for (i, state) in self.mouse_state.iter_mut().enumerate() {
+            *state = if self.game.input.mouse_check_button(i as i8 + 1) { KeyState::Held } else { KeyState::Neutral };
+        }
     }
 
     pub fn clear_context_menu(&mut self) {
