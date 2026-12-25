@@ -4,6 +4,7 @@ use crate::{
             instance_report::InstanceReport,
             keybinds::{Binding, Keybindings},
             popup_dialog::Dialog,
+            watch_window::WatchList,
             KeyState, ProjectConfig, WindowKind,
         },
         replay::{FrameRng, Replay},
@@ -32,6 +33,7 @@ pub struct EmulatorContext<'a> {
     pub renderer_state: &'a mut RendererState,
     pub save_buffer: &'a mut savestate::Buffer,
     pub instance_reports: &'a mut Vec<(i32, Option<InstanceReport>)>,
+    pub watch_list: &'a mut WatchList,
 
     pub clean_state: &'a mut bool,
     pub run_until_frame: &'a mut Option<usize>,
@@ -252,6 +254,7 @@ impl EmulatorContext<'_> {
         self.config.save();
 
         self.update_instance_reports();
+        self.watch_list.refresh(self.game);
     }
 
     pub fn clear_context_menu(&mut self) {

@@ -1,11 +1,15 @@
 use crate::{
     game::{
-        recording::window::{EmulatorContext, Window},
+        recording::{
+            watch_window::{WatchExpression, WatchTarget},
+            window::{EmulatorContext, Window},
+        },
         Game,
     },
     imgui_utils::*,
     instance::Field,
     render::atlas::AtlasRef,
+    types::ID,
 };
 use imgui::TextureId;
 use std::ops::Index;
@@ -29,6 +33,10 @@ enum ReportField {
 pub struct InstanceReportWindow {
     instance_images: Vec<AtlasRef>,
     report_count: usize,
+    /// Set for one frame when a variable was right-clicked
+    request_context_menu: bool,
+    /// The variable the context menu was opened for and the instance and object it belongs to
+    context_menu_variable: Option<(ID, String, String)>,
 }
 
 impl InstanceReport {
@@ -170,10 +178,39 @@ impl Window for InstanceReportWindow {
             info.config.save();
         }
         self.report_count = info.config.watched_ids.len();
+
+        if self.request_context_menu {
+            self.request_context_menu = false;
+            if !info.request_context_menu() {
+                self.context_menu_variable = None;
+            }
+        }
     }
 
     fn is_open(&self) -> bool {
         true
+    }
+
+    fn show_context_menu(&mut self, info: &mut EmulatorContext) -> bool {
+        let Some((id, object_name, variable)) = &self.context_menu_variable else { return false };
+        let target = if info.frame.menu_item(format!("Watch {}.{} (every instance)", object_name, variable)) {
+            WatchTarget::Object(object_name.clone())
+        } else if info.frame.menu_item(format!("Watch {}.{} (this instance)", id, variable)) {
+            WatchTarget::Instance(*id)
+        } else {
+            return true; // Keep context menu open if nothing was clicked
+        };
+
+        let expression = WatchExpression { target, variable: variable.clone() };
+        if let Some(err) = info.watch_list.add(expression, info.game) {
+            *info.err_string = Some(err);
+        }
+        info.watch_list.open_window = true;
+        false
+    }
+
+    fn context_menu_close(&mut self) {
+        self.context_menu_variable = None;
     }
 }
 
@@ -182,6 +219,8 @@ impl InstanceReportWindow {
         Self {
             instance_images: Vec::new(),
             report_count: 0,
+            request_context_menu: false,
+            context_menu_variable: None,
         }
     }
 
@@ -190,6 +229,26 @@ impl InstanceReportWindow {
         if frame.is_mouse_clicked(imgui::MouseButton::Middle) && frame.is_item_hovered() {
             let value_str = text.index(text.find(':').unwrap_or(usize::MAX).wrapping_add(1)..);
             frame.set_clipboard_text(value_str);
+        }
+    }
+
+    /// Shows the text of a variable in an instance report, which can be right-clicked to watch it.
+    /// If it's a value of an array, array_name has to be set.
+    fn show_variable(
+        &mut self,
+        frame: &imgui::Ui,
+        id: ID,
+        report: &InstanceReport,
+        array_name: Option<&str>,
+        text: &String,
+    ) {
+        Self::show_text(frame, text);
+        if frame.is_mouse_clicked(imgui::MouseButton::Right) && frame.is_item_hovered() {
+            if let Some((name, _)) = text.split_once(':') {
+                let variable = format!("{}{}", array_name.unwrap_or(""), name);
+                self.context_menu_variable = Some((id, report.object_name.clone(), variable));
+                self.request_context_menu = true;
+            }
         }
     }
 
@@ -209,31 +268,31 @@ impl InstanceReportWindow {
                 Self::show_text(frame, &report.id);
                 frame.text("");
                 if let Some(node) = frame.tree_node("General Variables") {
-                    report.general_vars.iter().for_each(|s| Self::show_text(frame, s));
+                    report.general_vars.iter().for_each(|s| self.show_variable(frame, id, report, None, s));
                     node.end();
                 }
                 if let Some(node) = frame.tree_node("Physics Variables") {
-                    report.physics_vars.iter().for_each(|s| Self::show_text(frame, s));
+                    report.physics_vars.iter().for_each(|s| self.show_variable(frame, id, report, None, s));
                     node.end();
                 }
                 if let Some(node) = frame.tree_node("Image Variables") {
-                    report.image_vars.iter().for_each(|s| Self::show_text(frame, s));
+                    report.image_vars.iter().for_each(|s| self.show_variable(frame, id, report, None, s));
                     node.end();
                 }
                 if let Some(node) = frame.tree_node("Timeline Variables") {
-                    report.timeline_vars.iter().for_each(|s| Self::show_text(frame, s));
+                    report.timeline_vars.iter().for_each(|s| self.show_variable(frame, id, report, None, s));
                     node.end();
                 }
                 if let Some(node) = frame.tree_node("Alarms") {
-                    report.alarms.iter().for_each(|s| Self::show_text(frame, s));
+                    report.alarms.iter().for_each(|s| self.show_variable(frame, id, report, None, s));
                     node.end();
                 }
                 if let Some(node) = frame.tree_node("Fields") {
                     report.fields.iter().for_each(|f| match f {
-                        ReportField::Single(s) => Self::show_text(frame, s),
+                        ReportField::Single(s) => self.show_variable(frame, id, report, None, s),
                         ReportField::Array(label, array) => {
                             if let Some(node2) = frame.tree_node(label) {
-                                array.iter().for_each(|s| Self::show_text(frame, s));
+                                array.iter().for_each(|s| self.show_variable(frame, id, report, Some(label), s));
                                 node2.end();
                             }
                         },
