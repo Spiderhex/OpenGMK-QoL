@@ -366,6 +366,14 @@ impl WavHandle {
     pub fn set_volume(&self, vol: f64) {
         self.params.volume.store(make_volume(vol).to_bits(), Ordering::Release);
     }
+
+    pub fn volume_bits(&self) -> u32 {
+        self.params.volume.load(Ordering::Acquire)
+    }
+
+    pub fn set_volume_bits(&self, bits: u32) {
+        self.params.volume.store(bits, Ordering::Release);
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]

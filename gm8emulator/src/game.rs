@@ -12,6 +12,7 @@ pub mod pathfinding;
 pub mod platform;
 pub mod recording;
 pub mod replay;
+pub mod rewind;
 pub mod savestate;
 pub mod surface;
 pub mod transition;
@@ -42,6 +43,7 @@ use crate::{
     instancelist::{InstanceList, TileList},
     math::Real,
     render::{atlas::AtlasBuilder, Renderer, RendererOptions, Scaling},
+    shared::Shared,
     tile,
     types::{Colour, ID},
     util,
@@ -294,16 +296,16 @@ pub struct RoomState {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Assets {
-    pub backgrounds: Vec<Option<Box<asset::Background>>>,
-    pub fonts: Vec<Option<Box<Font>>>,
-    pub objects: Vec<Option<Box<Object>>>,
-    pub paths: Vec<Option<Box<Path>>>,
-    pub rooms: Vec<Option<Box<Room>>>,
-    pub scripts: Vec<Option<Box<Script>>>,
-    pub sounds: Vec<Option<Box<Sound>>>,
-    pub sprites: Vec<Option<Box<Sprite>>>,
-    pub timelines: Vec<Option<Box<Timeline>>>,
-    pub triggers: Vec<Option<Box<Trigger>>>,
+    pub backgrounds: Vec<Option<Shared<asset::Background>>>,
+    pub fonts: Vec<Option<Shared<Font>>>,
+    pub objects: Vec<Option<Shared<Object>>>,
+    pub paths: Vec<Option<Shared<Path>>>,
+    pub rooms: Vec<Option<Shared<Room>>>,
+    pub scripts: Vec<Option<Shared<Script>>>,
+    pub sounds: Vec<Option<Shared<Sound>>>,
+    pub sprites: Vec<Option<Shared<Sprite>>>,
+    pub timelines: Vec<Option<Shared<Timeline>>>,
+    pub triggers: Vec<Option<Shared<Trigger>>>,
 }
 
 impl From<PascalString> for gml::String {
@@ -844,7 +846,7 @@ impl Game {
                         },
                         None => FileType::None,
                     };
-                    Box::new(Sound {
+                    Shared::new(Sound {
                         name: b.name.into(),
                         handle,
                         gml_kind: f64::from(b.kind as u8).into(),
@@ -865,7 +867,7 @@ impl Game {
                     let bbox_right = b.colliders.iter().map(|x| x.bbox_right).max().unwrap_or(0);
                     let bbox_top = b.colliders.iter().map(|x| x.bbox_top).min().unwrap_or(0);
                     let bbox_bottom = b.colliders.iter().map(|x| x.bbox_bottom).max().unwrap_or(0);
-                    Ok(Box::new(Sprite {
+                    Ok(Shared::new(Sprite {
                         name: b.name.into(),
                         frames: b
                             .frames
@@ -915,7 +917,7 @@ impl Game {
                 o.map(|b| {
                     let width = b.width;
                     let height = b.height;
-                    Ok(Box::new(asset::Background {
+                    Ok(Shared::new(asset::Background {
                         name: b.name.into(),
                         width,
                         height,
@@ -968,7 +970,7 @@ impl Game {
                             })
                         })
                         .collect::<Result<Box<_>, ()>>()?;
-                    Ok(Box::new(Font {
+                    Ok(Shared::new(Font {
                         name: b.name.into(),
                         sys_name: b.sys_name.into(),
                         charset,
@@ -1011,7 +1013,7 @@ impl Game {
                         end: Default::default(),
                     };
                     path.update();
-                    Box::new(path)
+                    Shared::new(path)
                 })
             })
             .collect();
@@ -1024,7 +1026,7 @@ impl Game {
                         Ok(s) => s,
                         Err(e) => return Err(format!("Compiler error in trigger {}: {}", b.name, e)),
                     };
-                    Ok(Box::new(Trigger { name: b.name.into(), condition, moment: b.moment.into() }))
+                    Ok(Shared::new(Trigger { name: b.name.into(), condition, moment: b.moment.into() }))
                 })
                 .transpose()
             })
@@ -1038,7 +1040,7 @@ impl Game {
                         Ok(s) => s,
                         Err(e) => return Err(format!("Compiler error in script {}: {}", b.name, e)),
                     };
-                    Ok(Box::new(Script { name: b.name.into(), source: b.source.into(), compiled }))
+                    Ok(Shared::new(Script { name: b.name.into(), source: b.source.into(), compiled }))
                 })
                 .transpose()
             })
@@ -1059,7 +1061,7 @@ impl Game {
                             },
                         };
                     }
-                    Ok(Box::new(Timeline { name: b.name.into(), moments: Rc::new(RefCell::new(moments)) }))
+                    Ok(Shared::new(Timeline { name: b.name.into(), moments: Rc::new(RefCell::new(moments)) }))
                 })
                 .transpose()
             })
@@ -1093,7 +1095,7 @@ impl Game {
                                 );
                             }
                         }
-                        Ok(Box::new(Object {
+                        Ok(Shared::new(Object {
                             name: b.name.into(),
                             solid: b.solid,
                             visible: b.visible,
@@ -1147,7 +1149,7 @@ impl Game {
                         .map_err(|e| format!("Compiler error in room {} creation code: {}", b.name, e));
                     let width = b.width;
                     let height = b.height;
-                    Box::new(Room {
+                    Shared::new(Room {
                         name: b.name.into(),
                         caption: b.caption.into(),
                         width,
@@ -1452,7 +1454,7 @@ impl Game {
 
     fn fill_event_holders(
         event_holders: &mut [IndexMap<u32, Rc<RefCell<Vec<ID>>>>],
-        objects: &Vec<Option<Box<Object>>>,
+        objects: &Vec<Option<Shared<Object>>>,
     ) {
         for object in objects.iter().flatten() {
             for (holder_list, object_events) in event_holders.iter_mut().zip(object.events.iter()) {
@@ -1734,7 +1736,7 @@ impl Game {
                 .instance_list
                 .insert_dummy(Instance::new_dummy(self.assets.objects.get_asset(0).map(|x| x.as_ref())));
             let mut new_context = Context::with_single_instance(dummy_instance);
-            self.execute(&room.creation_code?, &mut new_context)?;
+            self.execute(&room.creation_code.clone()?, &mut new_context)?;
             self.room.instance_list.remove_dummy(dummy_instance);
         }
 

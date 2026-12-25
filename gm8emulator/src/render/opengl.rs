@@ -177,6 +177,11 @@ pub struct RendererImpl {
     zbuf_ids: Vec<Option<GLuint>>,
     fbo_ids: Vec<Option<GLuint>>,
     texture_rects: Vec<Option<AtlasRect>>,
+    /// For each texture, the value of last_texture_version when it was last modified
+    texture_versions: Vec<u64>,
+    last_texture_version: u64,
+    /// Texture which is currently being drawn to, if any
+    target_texture: Option<u32>,
     stock_texture_count: usize,
     stock_atlas_count: u32,
     current_atlas: u32,
@@ -184,6 +189,7 @@ pub struct RendererImpl {
     stored_framebuffer: Option<Framebuffer>,
     zbuf_format: GLint,
     zbuf_trashed: bool,
+    depth_used: bool,
     white_pixel: AtlasRect,
     vertex_queue: Vec<Vertex>,
     queue_type: PrimitiveShape,
@@ -608,6 +614,9 @@ impl RendererImpl {
                 //commands_vbo,
                 atlas_packers: vec![],
                 texture_ids: vec![],
+                texture_versions: vec![],
+                last_texture_version: 0,
+                target_texture: None,
                 zbuf_ids: vec![],
                 fbo_ids: vec![],
                 texture_rects: vec![],
@@ -618,6 +627,7 @@ impl RendererImpl {
                 stored_framebuffer: None,
                 zbuf_format,
                 zbuf_trashed: false,
+                depth_used: false,
                 white_pixel: Default::default(),
                 vertex_queue: Vec::with_capacity(1536),
                 queue_type: PrimitiveShape::Triangle,
@@ -765,10 +775,121 @@ impl RendererImpl {
         self.vertex_queue.extend_from_slice(builder.get_vertices());
     }
 
+    /// Has to be called whenever the contents of a texture change.
+    fn mark_texture_modified(&mut self, atlas_id: u32) {
+        let index = atlas_id as usize;
+        if self.texture_versions.len() <= index {
+            self.texture_versions.resize(index + 1, 0);
+        }
+        self.last_texture_version += 1;
+        self.texture_versions[index] = self.last_texture_version;
+    }
+
+    fn mark_target_modified(&mut self) {
+        if let Some(atlas_id) = self.target_texture {
+            self.mark_texture_modified(atlas_id);
+        }
+    }
+
+    /// Replaces a dynamic texture, or deletes it if the new one is None.
+    fn upload_dynamic_texture(&mut self, index: usize, texture: Option<&SavedTexture>) {
+        let i = index + self.stock_atlas_count as usize;
+        unsafe {
+            if let Some(tex_id) = self.texture_ids[i].take() {
+                self.gl.DeleteTextures(1, &tex_id);
+            }
+            if let Some(fbo_id) = self.fbo_ids[i].take() {
+                self.gl.DeleteFramebuffers(1, &fbo_id);
+            }
+            if let Some(zbuf_id) = self.zbuf_ids.get_mut(i).and_then(Option::take) {
+                self.gl.DeleteTextures(1, &zbuf_id);
+            }
+
+            if let Some(tex) = texture {
+                let mut tex_id = 0;
+                self.gl.GenTextures(1, &mut tex_id);
+                self.gl.BindTexture(gl::TEXTURE_2D, tex_id);
+
+                self.gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::NEAREST as _);
+                self.gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::NEAREST as _);
+                self.gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::REPEAT as _);
+                self.gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::REPEAT as _);
+
+                self.gl.TexImage2D(
+                    gl::TEXTURE_2D,
+                    0,
+                    gl::RGBA as _,
+                    tex.width,
+                    tex.height,
+                    0,
+                    gl::RGBA,
+                    gl::UNSIGNED_BYTE,
+                    tex.pixels.as_ptr().cast(),
+                );
+                self.texture_ids[i] = Some(tex_id);
+
+                let mut fbo_id = 0;
+                self.gl.GenFramebuffers(1, &mut fbo_id);
+                self.gl.BindFramebuffer(gl::READ_FRAMEBUFFER, fbo_id);
+                self.gl.FramebufferTexture2D(
+                    gl::READ_FRAMEBUFFER,
+                    gl::COLOR_ATTACHMENT0,
+                    gl::TEXTURE_2D,
+                    tex_id,
+                    0,
+                );
+                self.fbo_ids[i] = Some(fbo_id);
+
+                if let Some(zbuf) = tex.zbuf.as_ref() {
+                    let mut zbuf_id = 0;
+                    self.gl.GenTextures(1, &mut zbuf_id);
+                    self.gl.BindTexture(gl::TEXTURE_2D, zbuf_id);
+                    self.gl.TexImage2D(
+                        gl::TEXTURE_2D,
+                        0,
+                        self.zbuf_format,
+                        tex.width,
+                        tex.height,
+                        0,
+                        gl::DEPTH_COMPONENT,
+                        gl::FLOAT,
+                        zbuf.as_ptr().cast(),
+                    );
+                    self.zbuf_ids[i] = Some(zbuf_id);
+                    self.gl.FramebufferTexture2D(
+                        gl::READ_FRAMEBUFFER,
+                        gl::DEPTH_ATTACHMENT,
+                        gl::TEXTURE_2D,
+                        zbuf_id,
+                        0,
+                    );
+                }
+            }
+
+            self.gl.BindFramebuffer(gl::READ_FRAMEBUFFER, self.framebuffer.fbo);
+            assert_eq!(self.gl.GetError(), 0);
+        }
+        self.mark_texture_modified(i as u32);
+    }
+
+    /// Changes the number of dynamic textures. The ones which are added have to be uploaded afterwards.
+    fn resize_dynamic_textures(&mut self, count: usize) {
+        let stock_count = self.stock_atlas_count as usize;
+        for i in (stock_count + count)..self.texture_ids.len() {
+            self.upload_dynamic_texture(i - stock_count, None);
+        }
+        self.texture_ids.resize(stock_count + count, None);
+        self.fbo_ids.resize(stock_count + count, None);
+        self.zbuf_ids.resize(stock_count + count, None);
+    }
+
     fn draw_buffer(&mut self, atlas_id: u32, shape: PrimitiveShape, buffer: &[Vertex]) {
         if buffer.is_empty() {
             return
         }
+
+        self.mark_target_modified();
+        self.depth_used |= bool::from(self.queue_render_state.depth_test) && bool::from(self.queue_render_state.write_depth);
 
         unsafe {
             // if something else broke check here just in case
@@ -1146,6 +1267,7 @@ impl RendererTrait for RendererImpl {
             // store opengl texture handles
             self.texture_ids[atlas_id as usize] = Some(tex_id);
             self.fbo_ids[atlas_id as usize] = Some(fbo);
+            self.mark_texture_modified(atlas_id);
 
             // cleanup
             self.gl.BindTexture(gl::TEXTURE_2D, prev_tex2d as _);
@@ -1168,11 +1290,12 @@ impl RendererTrait for RendererImpl {
     fn set_target(&mut self, atlas_ref: AtlasRef) {
         self.flush_queue();
         if let Some((rect, Some(Some(fbo_id)))) =
-            self.get_rect(atlas_ref).map(|rect| (rect, self.fbo_ids.get(rect.atlas_id as usize)))
+            self.get_rect(atlas_ref).map(|rect| (rect, self.fbo_ids.get(rect.atlas_id as usize).copied()))
         {
-            let AtlasRect { x, y, w, h, .. } = *rect;
+            let AtlasRect { x, y, w, h, atlas_id, .. } = *rect;
+            self.target_texture = Some(atlas_id);
             unsafe {
-                self.gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, *fbo_id);
+                self.gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, fbo_id);
                 // set viewport here since set_view doesn't
                 self.gl.Viewport(x, y, w, h);
                 self.gl.Scissor(x, y, w, h);
@@ -1184,6 +1307,7 @@ impl RendererTrait for RendererImpl {
 
     fn reset_target(&mut self) {
         self.flush_queue();
+        self.target_texture = None;
         unsafe {
             self.gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, self.framebuffer.fbo);
 
@@ -1280,6 +1404,8 @@ impl RendererTrait for RendererImpl {
 
                     assert_eq!(self.gl.GetError(), 0);
                 }
+                let atlas_id = dest_rect.atlas_id;
+                self.mark_texture_modified(atlas_id);
             }
         }
     }
@@ -1355,6 +1481,7 @@ impl RendererTrait for RendererImpl {
             let old_fbo = self.framebuffer.fbo;
             self.gl.GenFramebuffers(1, &mut self.framebuffer.fbo);
             self.gl.BindFramebuffer(gl::FRAMEBUFFER, self.framebuffer.fbo);
+            self.target_texture = None;
             self.gl.FramebufferTexture2D(
                 gl::READ_FRAMEBUFFER,
                 gl::COLOR_ATTACHMENT0,
@@ -1499,6 +1626,8 @@ impl RendererTrait for RendererImpl {
     }
 
     fn set_stored(&mut self, rgba: Box<[u8]>, zbuf: Box<[f32]>, fb_w: u32, fb_h: u32) {
+        // Clearing it sets everything to 1.0
+        self.depth_used |= zbuf.iter().any(|&depth| depth != 1.0);
         unsafe {
             let mut fbo = 0;
             let mut texture = 0;
@@ -1559,148 +1688,80 @@ impl RendererTrait for RendererImpl {
         }
     }
 
-    fn dump_dynamic_textures(&self) -> Vec<Option<SavedTexture>> {
+    fn dump_dynamic_texture(&self, index: usize) -> Option<SavedTexture> {
+        let i = index + self.stock_atlas_count as usize;
+        let tex_id = (*self.texture_ids.get(i)?)?;
+        let zbuf_id = self.zbuf_ids.get(i).copied().flatten();
         unsafe {
             // store previous
             let mut prev_tex2d = 0;
             self.gl.GetIntegerv(gl::TEXTURE_BINDING_2D, &mut prev_tex2d);
 
-            let mut textures = Vec::with_capacity(self.texture_ids.len() - self.stock_atlas_count as usize);
-            for (tex_id, zbuf_id) in self
-                .texture_ids
-                .iter()
-                .copied()
-                .zip(self.zbuf_ids.iter().copied())
-                .skip(self.stock_atlas_count as usize)
-            {
-                textures.push(match tex_id {
-                    Some(tex_id) => {
-                        self.gl.BindTexture(gl::TEXTURE_2D, tex_id);
-                        let mut width = 0;
-                        let mut height = 0;
-                        self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_WIDTH, &mut width);
-                        self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_HEIGHT, &mut height);
-                        let len = (width * height) as usize;
-                        let mut pixels: Vec<u8> = Vec::with_capacity(len * 4);
-                        pixels.set_len(len * 4);
-                        self.gl.GetTexImage(gl::TEXTURE_2D, 0, gl::RGBA, gl::UNSIGNED_BYTE, pixels.as_mut_ptr().cast());
-                        let zbuf = if let Some(zbuf_id) = zbuf_id {
-                            self.gl.BindTexture(gl::TEXTURE_2D, zbuf_id);
-                            let mut zbuf: Vec<f32> = Vec::with_capacity(len);
-                            zbuf.set_len(len);
-                            self.gl.GetTexImage(
-                                gl::TEXTURE_2D,
-                                0,
-                                gl::DEPTH_COMPONENT,
-                                gl::FLOAT,
-                                zbuf.as_mut_ptr().cast(),
-                            );
-                            Some(zbuf.into_boxed_slice())
-                        } else {
-                            None
-                        };
-                        Some(SavedTexture { width, height, pixels: pixels.into_boxed_slice(), zbuf })
-                    },
-                    None => None,
-                });
-            }
+            self.gl.BindTexture(gl::TEXTURE_2D, tex_id);
+            let mut width = 0;
+            let mut height = 0;
+            self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_WIDTH, &mut width);
+            self.gl.GetTexLevelParameteriv(gl::TEXTURE_2D, 0, gl::TEXTURE_HEIGHT, &mut height);
+            let len = (width * height) as usize;
+            let mut pixels: Vec<u8> = Vec::with_capacity(len * 4);
+            pixels.set_len(len * 4);
+            self.gl.GetTexImage(gl::TEXTURE_2D, 0, gl::RGBA, gl::UNSIGNED_BYTE, pixels.as_mut_ptr().cast());
+            let zbuf = if let Some(zbuf_id) = zbuf_id {
+                self.gl.BindTexture(gl::TEXTURE_2D, zbuf_id);
+                let mut zbuf: Vec<f32> = Vec::with_capacity(len);
+                zbuf.set_len(len);
+                self.gl.GetTexImage(
+                    gl::TEXTURE_2D,
+                    0,
+                    gl::DEPTH_COMPONENT,
+                    gl::FLOAT,
+                    zbuf.as_mut_ptr().cast(),
+                );
+                Some(zbuf.into_boxed_slice())
+            } else {
+                None
+            };
+            let texture = SavedTexture { width, height, pixels: pixels.into_boxed_slice(), zbuf };
 
             self.gl.BindTexture(gl::TEXTURE_2D, prev_tex2d as _);
             assert_eq!(self.gl.GetError(), 0);
-
-            textures
+            Some(texture)
         }
     }
 
+    fn dump_dynamic_textures(&self) -> Vec<Option<SavedTexture>> {
+        let count = self.texture_ids.len() - self.stock_atlas_count as usize;
+        (0..count).map(|i| self.dump_dynamic_texture(i)).collect()
+    }
+
     fn upload_dynamic_textures(&mut self, textures: &[Option<SavedTexture>]) {
-        unsafe {
-            for tex_id in self.texture_ids.iter_mut().skip(self.stock_atlas_count as usize) {
-                if let Some(tex_id) = tex_id.as_ref() {
-                    self.gl.DeleteTextures(1, tex_id);
-                }
-                *tex_id = None;
-            }
-            self.texture_ids.resize(self.stock_atlas_count as usize + textures.len(), None);
-            for fbo_id in self.fbo_ids.iter_mut().skip(self.stock_atlas_count as usize) {
-                if let Some(fbo_id) = fbo_id.as_ref() {
-                    self.gl.DeleteFramebuffers(1, fbo_id);
-                }
-                *fbo_id = None;
-            }
-            self.fbo_ids.resize(self.stock_atlas_count as usize + textures.len(), None);
-            for tex_id in self.zbuf_ids.iter_mut().skip(self.stock_atlas_count as usize) {
-                if let Some(tex_id) = tex_id.as_ref() {
-                    self.gl.DeleteTextures(1, tex_id);
-                }
-                *tex_id = None;
-            }
-            self.zbuf_ids.resize(self.stock_atlas_count as usize + textures.len(), None);
-            for (i, tex) in textures.iter().enumerate() {
-                let i = i + self.stock_atlas_count as usize;
-                if let Some(tex) = tex.as_ref() {
-                    let mut tex_id = 0;
-                    self.gl.GenTextures(1, &mut tex_id);
-                    self.gl.BindTexture(gl::TEXTURE_2D, tex_id);
-
-                    self.gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::NEAREST as _);
-                    self.gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::NEAREST as _);
-                    self.gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::REPEAT as _);
-                    self.gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::REPEAT as _);
-
-                    self.gl.TexImage2D(
-                        gl::TEXTURE_2D,
-                        0,
-                        gl::RGBA as _,
-                        tex.width,
-                        tex.height,
-                        0,
-                        gl::RGBA,
-                        gl::UNSIGNED_BYTE,
-                        tex.pixels.as_ptr().cast(),
-                    );
-                    self.texture_ids[i] = Some(tex_id);
-
-                    let mut fbo_id = 0;
-                    self.gl.GenFramebuffers(1, &mut fbo_id);
-                    self.gl.BindFramebuffer(gl::READ_FRAMEBUFFER, fbo_id);
-                    self.gl.FramebufferTexture2D(
-                        gl::READ_FRAMEBUFFER,
-                        gl::COLOR_ATTACHMENT0,
-                        gl::TEXTURE_2D,
-                        tex_id,
-                        0,
-                    );
-                    self.fbo_ids[i] = Some(fbo_id);
-
-                    if let Some(zbuf) = tex.zbuf.as_ref() {
-                        let mut zbuf_id = 0;
-                        self.gl.GenTextures(1, &mut zbuf_id);
-                        self.gl.BindTexture(gl::TEXTURE_2D, zbuf_id);
-                        self.gl.TexImage2D(
-                            gl::TEXTURE_2D,
-                            0,
-                            self.zbuf_format,
-                            tex.width,
-                            tex.height,
-                            0,
-                            gl::DEPTH_COMPONENT,
-                            gl::FLOAT,
-                            zbuf.as_ptr().cast(),
-                        );
-                        self.zbuf_ids[i] = Some(zbuf_id);
-                        self.gl.FramebufferTexture2D(
-                            gl::READ_FRAMEBUFFER,
-                            gl::DEPTH_ATTACHMENT,
-                            gl::TEXTURE_2D,
-                            zbuf_id,
-                            0,
-                        );
-                    }
-                }
-            }
-            self.gl.BindFramebuffer(gl::READ_FRAMEBUFFER, self.framebuffer.fbo);
-            assert_eq!(self.gl.GetError(), 0);
+        self.resize_dynamic_textures(textures.len());
+        for (i, texture) in textures.iter().enumerate() {
+            self.upload_dynamic_texture(i, texture.as_ref());
         }
+    }
+
+    fn dynamic_texture_versions(&self) -> Vec<Option<u64>> {
+        self.texture_ids
+            .iter()
+            .enumerate()
+            .skip(self.stock_atlas_count as usize)
+            .map(|(i, id)| id.map(|_| self.texture_versions.get(i).copied().unwrap_or(0)))
+            .collect()
+    }
+
+    fn restore_dynamic_textures(&mut self, versions: &[Option<u64>], changed: &[(usize, Option<SavedTexture>)]) {
+        self.resize_dynamic_textures(versions.len());
+        for (i, texture) in changed {
+            self.upload_dynamic_texture(*i, texture.as_ref());
+            if let Some(version) = versions[*i] {
+                self.texture_versions[*i + self.stock_atlas_count as usize] = version;
+            }
+        }
+    }
+
+    fn is_depth_used(&self) -> bool {
+        self.depth_used
     }
 
     fn get_rect(&self, id: AtlasRef) -> Option<&AtlasRect> {
@@ -2250,6 +2311,7 @@ impl RendererTrait for RendererImpl {
 
     fn clear_view(&mut self, colour: Colour, alpha: f64) {
         self.flush_queue();
+        self.mark_target_modified();
         unsafe {
             self.gl.ClearColor(colour.r as f32, colour.g as f32, colour.b as f32, alpha as f32);
             self.gl.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
@@ -2259,6 +2321,7 @@ impl RendererTrait for RendererImpl {
 
     fn clear_view_no_zbuf(&mut self, colour: Colour, alpha: f64) {
         self.flush_queue();
+        self.mark_target_modified();
         unsafe {
             self.gl.ClearColor(colour.r as f32, colour.g as f32, colour.b as f32, alpha as f32);
             self.gl.Clear(gl::COLOR_BUFFER_BIT);
@@ -2269,6 +2332,7 @@ impl RendererTrait for RendererImpl {
     fn clear_zbuf(&mut self) {
         if self.using_3d {
             self.flush_queue();
+            self.mark_target_modified();
             unsafe {
                 self.gl.Clear(gl::DEPTH_BUFFER_BIT);
             }

@@ -8,6 +8,7 @@ mod keybinds;
 mod macro_window;
 mod menu_bar;
 mod popup_dialog;
+mod rewind_window;
 mod savestate_window;
 mod set_mouse_dialog;
 mod window;
@@ -19,6 +20,7 @@ use crate::{
             window::{EmulatorContext, Openable, Window},
         },
         replay::{self, Replay},
+        rewind::Rewind,
         savestate::{self, SaveState},
         Game, GameClock, SceneChange,
     },
@@ -123,6 +125,9 @@ struct UIState<'g> {
 
     /// Until which frame the game should advance
     run_until_frame: Option<usize>,
+
+    /// States of the last frames, to be able to go back to them
+    rewind: Rewind,
 
     /// Whether or not the current state of the game is clean or has potentially been modified
     clean_state: bool,
@@ -778,6 +783,8 @@ impl Game {
         let instance_reports = config.watched_ids.iter().map(|id| (*id, InstanceReport::new(&*self, *id))).collect();
         let keybindings = keybinds::Keybindings::from_file_or_default(&keybind_path);
 
+        let rewind = Rewind::new(rewind_window::load_limit(&project_path));
+
         let mut windows: Vec<(Box<dyn Window>, bool)> = vec![
             (Box::new(game_window::GameWindow::new()), true),
             (Box::new(control_window::ControlWindow::new()), false),
@@ -825,6 +832,7 @@ impl Game {
             context_menu_window: None,
             context_menu_pos: Vec2(0.0, 0.0),
             run_until_frame: None,
+            rewind,
             clean_state,
             clean_state_previous: clean_state,
             clean_state_instant: None,
@@ -1093,6 +1101,7 @@ impl UIState<'_> {
 
             clean_state: &mut self.clean_state,
             run_until_frame: &mut self.run_until_frame,
+            rewind: &mut self.rewind,
 
             startup_successful: &self.startup_successful,
             ui_renderer_state: &self.ui_renderer_state,

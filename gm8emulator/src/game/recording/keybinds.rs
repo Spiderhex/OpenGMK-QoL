@@ -29,6 +29,7 @@ pub enum Binding {
     ExportGmtas,
     ToggleMacros,
     SetMouse,
+    Rewind,
 }
 
 impl Display for Binding {
@@ -46,6 +47,7 @@ impl Display for Binding {
             Self::ExportGmtas => write!(f, "Export .gmtas"),
             Self::ToggleMacros => write!(f, "Toggle \"Run Macro\""),
             Self::SetMouse => write!(f, "Set Mouse"),
+            Self::Rewind => write!(f, "Rewind Frame"),
             //_ => write!(f, "{:?}", self),
         }
     }
@@ -68,6 +70,7 @@ impl Binding {
             },
             Self::ToggleMacros => Some(KeyCombination::from(&vec![imgui::Key::ModCtrl, imgui::Key::Alpha1])),
             Self::SetMouse => Some(KeyCombination::from(&vec![imgui::Key::ModCtrl, imgui::Key::M])),
+            Self::Rewind => Some(KeyCombination::from(&vec![imgui::Key::Backspace])),
             //_ => None,
         }
     }
@@ -146,6 +149,7 @@ impl Keybindings {
         insert!(Binding::ExportGmtas);
         insert!(Binding::ToggleMacros);
         insert!(Binding::SetMouse);
+        insert!(Binding::Rewind);
     }
 
     pub fn keybind_pressed(&self, bind: Binding, frame: &imgui::Ui) -> bool {
