@@ -18,6 +18,8 @@ pub struct ControlWindow {
     rerecord_text: String,
     rng_select: RNGSelect,
     seed_base: (i32, i32, i32),
+    /// Height needed to fit everything, measured on the previous frame
+    min_height: f32,
 }
 
 impl Window for ControlWindow {
@@ -26,7 +28,13 @@ impl Window for ControlWindow {
     }
 
     fn show_window(&mut self, info: &mut EmulatorContext) {
-        info.frame.window(self.name()).position([8.0, 8.0], imgui::Condition::FirstUseEver).build(|| {
+        // Existing projects have stored a window size from when there were fewer lines of text, make sure it all still fits
+        let window = info
+            .frame
+            .window(self.name())
+            .position([8.0, 8.0], imgui::Condition::FirstUseEver)
+            .size_constraints([0.0, self.min_height], [f32::MAX, f32::MAX]);
+        window.build(|| {
             self.update_texts(info);
 
             let run_until_frame = if let Some(frame) = *info.run_until_frame {
@@ -92,6 +100,11 @@ impl Window for ControlWindow {
             };
             info.frame.text(&frame_text);
 
+            // The clock starts at start_time and includes everything that takes up time in the game, like sleep()
+            let elapsed_time = info.game.clock.as_nanos().saturating_sub(info.replay.start_time);
+            info.frame.text(format!("Time: {}", format_time(elapsed_time)));
+
+            let seed_y = info.frame.cursor_pos()[1];
             if info.new_rand.is_some() {
                 info.frame.text_colored([1.0, 0.5, 0.5, 1.0], &self.seed_text);
             } else {
@@ -144,7 +157,10 @@ impl Window for ControlWindow {
                 info.config.save();
             }
 
-            if info.frame.button_with_size_and_pos(">", Vec2(18.0, 18.0), Vec2(content_width - 18.0, 138.0))
+            let style = info.frame.clone_style();
+            self.min_height = info.frame.cursor_pos()[1] - style.item_spacing[1] + style.window_padding[1];
+
+            if info.frame.button_with_size_and_pos(">", Vec2(18.0, 18.0), Vec2(content_width - 18.0, seed_y - 2.0))
                 || info.keybind_pressed(Binding::NextRand)
             {
                 if let Some(rand) = &mut info.new_rand {
@@ -205,6 +221,7 @@ impl ControlWindow {
             seed_text: format!("Seed: {}", 0),
             rng_select: RNGSelect::new("Pick RNG"),
             seed_base: (0, 0, 0), // Stores (base_seed, cycles, result_seed) to not have to re-calculate that every frame
+            min_height: 0.0,
         }
     }
 
@@ -417,5 +434,32 @@ impl ControlWindow {
         } else {
             None
         }
+    }
+}
+
+/// Formats a duration as m:ss.mmm, or h:mm:ss.mmm if it's at least an hour long
+fn format_time(nanos: u128) -> String {
+    // Round to the nearest millisecond, since the length of a frame is rounded down to whole nanoseconds.
+    // Otherwise 30 frames at 30 FPS would show up as 0:00.999
+    let millis = (nanos + 500_000) / 1_000_000;
+    let (hours, minutes, seconds) = (millis / 3_600_000, millis / 60_000 % 60, millis / 1000 % 60);
+    if hours > 0 {
+        format!("{}:{:02}:{:02}.{:03}", hours, minutes, seconds, millis % 1000)
+    } else {
+        format!("{}:{:02}.{:03}", minutes, seconds, millis % 1000)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_time;
+
+    #[test]
+    fn time_format() {
+        assert_eq!(format_time(0), "0:00.000");
+        assert_eq!(format_time(20_000_000), "0:00.020");
+        assert_eq!(format_time(30 * (1_000_000_000 / 30)), "0:01.000");
+        assert_eq!(format_time(61_234_000_000), "1:01.234");
+        assert_eq!(format_time(3_723_004_000_000), "1:02:03.004");
     }
 }
