@@ -14,7 +14,11 @@ use crate::{
     imgui_utils::Vec2,
     render::RendererState,
 };
-use std::path::PathBuf;
+use byteorder::{ReadBytesExt, LE};
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+};
 
 pub struct EmulatorContext<'a> {
     pub game: &'a mut Game,
@@ -38,7 +42,7 @@ pub struct EmulatorContext<'a> {
     pub clean_state: &'a mut bool,
     pub run_until_frame: &'a mut Option<usize>,
 
-    pub save_paths: &'a Vec<PathBuf>,
+    pub save_paths: &'a mut Vec<PathBuf>,
     pub fps_text: &'a String,
     pub ui_renderer_state: &'a RendererState,
     pub startup_successful: &'a bool,
@@ -128,21 +132,26 @@ impl EmulatorContext<'_> {
     }
 
     pub fn savestate_save(&mut self, slot: usize) -> bool {
-        if slot >= self.save_paths.len() {
-            false
-        } else {
-            let mut savestate_replay = self.replay.clone();
-
-            // make sure the saved replay is only up to the savestate.
-            savestate_replay.truncate_frames(self.config.current_frame);
-
-            let state = SaveState::from(self.game, savestate_replay, self.renderer_state.clone(), *self.clean_state);
-            let result = self.savestate_save_to_file(slot, &state);
-            if slot == self.config.quicksave_slot {
-                *self.savestate = state;
-            }
-            result
+        match self.save_paths.get(slot).cloned() {
+            Some(path) => self.savestate_save_to_file(&path),
+            None => false,
         }
+    }
+
+    pub fn savestate_save_to_file(&mut self, path: &Path) -> bool {
+        let mut savestate_replay = self.replay.clone();
+
+        // make sure the saved replay is only up to the savestate.
+        savestate_replay.truncate_frames(self.config.current_frame);
+
+        let state = SaveState::from(self.game, savestate_replay, self.renderer_state.clone(), *self.clean_state);
+        let result = self.savestate_write(path, &state);
+        // Compare the files and not just the paths, since the path of a slot could also have been entered manually
+        let quicksave_path = &self.save_paths[self.config.quicksave_slot];
+        if path == quicksave_path || result && path.canonicalize().ok() == quicksave_path.canonicalize().ok() {
+            *self.savestate = state;
+        }
+        result
     }
 
     pub fn savestate_load(&mut self, slot: usize) -> bool {
@@ -152,6 +161,16 @@ impl EmulatorContext<'_> {
             true
         } else {
             self.savestate_load_from_slot(slot)
+        }
+    }
+
+    pub fn savestate_load_from_file(&mut self, path: &Path) -> bool {
+        *self.run_until_frame = None;
+        if let Some(state) = self.savestate_read(path) {
+            self.savestate_load_from_state(state);
+            true
+        } else {
+            false
         }
     }
 
@@ -166,18 +185,18 @@ impl EmulatorContext<'_> {
         }
     }
 
-    fn savestate_save_to_file(&mut self, slot: usize, state: &SaveState) -> bool {
-        let path = &self.save_paths[slot];
-        match state.save_to_file(&path, self.save_buffer) {
+    fn savestate_write(&mut self, path: &Path, state: &SaveState) -> bool {
+        match state.save_to_file(&path.to_path_buf(), self.save_buffer) {
             Ok(()) => true,
             Err(err) => {
+                let filename = path.to_string_lossy();
                 *self.err_string = Some(match err {
-                    savestate::WriteError::IOErr(err) => format!("Failed to write savestate #{}: {}", slot, err),
+                    savestate::WriteError::IOErr(err) => format!("Failed to write {}:\n\n{}", filename, err),
                     savestate::WriteError::CompressErr(err) => {
-                        format!("Failed to compress savestate #{}: {}", slot, err)
+                        format!("Failed to compress {}:\n\n{}", filename, err)
                     },
                     savestate::WriteError::SerializeErr(err) => {
-                        format!("Failed to serialize savestate #{}: {}", slot, err)
+                        format!("Failed to serialize {}:\n\n{}", filename, err)
                     },
                 });
                 false
@@ -186,30 +205,31 @@ impl EmulatorContext<'_> {
     }
 
     fn savestate_from_slot(&mut self, slot: usize) -> Option<SaveState> {
-        if slot < self.save_paths.len() {
-            let path = &self.save_paths[slot];
-            if !path.exists() {
-                return None;
-            }
+        let path = self.save_paths.get(slot).filter(|path| path.exists())?.clone();
+        self.savestate_read(&path)
+    }
 
-            match SaveState::from_file(&path, self.save_buffer) {
-                Ok(state) => Some(state),
-                Err(err) => {
-                    let filename = path.to_string_lossy();
-                    *self.err_string = Some(match err {
-                        savestate::ReadError::IOErr(err) => format!("Error reading {}:\n\n{}", filename, err),
-                        savestate::ReadError::DecompressErr(err) => {
-                            format!("Error decompressing {}:\n\n{}", filename, err)
-                        },
-                        savestate::ReadError::DeserializeErr(err) => {
-                            format!("Error deserializing {}:\n\n{}", filename, err)
-                        },
-                    });
-                    None
-                },
-            }
-        } else {
-            None
+    fn savestate_read(&mut self, path: &Path) -> Option<SaveState> {
+        let filename = path.to_string_lossy();
+        if !is_possible_savestate(path) {
+            *self.err_string = Some(format!("{} is not a savestate.", filename));
+            return None;
+        }
+
+        match SaveState::from_file(&path.to_path_buf(), self.save_buffer) {
+            Ok(state) => Some(state),
+            Err(err) => {
+                *self.err_string = Some(match err {
+                    savestate::ReadError::IOErr(err) => format!("Error reading {}:\n\n{}", filename, err),
+                    savestate::ReadError::DecompressErr(err) => {
+                        format!("Error decompressing {}:\n\n{}", filename, err)
+                    },
+                    savestate::ReadError::DeserializeErr(err) => {
+                        format!("Error deserializing {}:\n\n{}", filename, err)
+                    },
+                });
+                None
+            },
         }
     }
 
@@ -288,5 +308,16 @@ impl EmulatorContext<'_> {
     pub fn request_modal(&mut self, modal: &mut dyn Dialog) {
         modal.reset();
         self._modal_dialog = Some(modal.get_name());
+    }
+}
+
+/// Checks if the uncompressed size at the beginning of a savestate is plausible for the size of the file.
+/// SaveState::from_file() allocates that much memory, which would crash the emulator for most other kinds of files.
+fn is_possible_savestate(path: &Path) -> bool {
+    const LZ4_MAX_RATIO: u64 = 255;
+    match File::open(path).and_then(|mut file| Ok((file.metadata()?.len(), file.read_u64::<LE>()))) {
+        Ok((file_size, Ok(uncompressed_size))) => uncompressed_size <= file_size.saturating_mul(LZ4_MAX_RATIO),
+        Ok((_, Err(_))) => false, // too short
+        Err(_) => true,           // couldn't be opened, let from_file() report the error
     }
 }
