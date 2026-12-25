@@ -7,6 +7,7 @@ mod instance_report;
 mod keybinds;
 mod macro_window;
 mod menu_bar;
+mod objects_window;
 mod popup_dialog;
 mod savestate_window;
 mod set_mouse_dialog;
