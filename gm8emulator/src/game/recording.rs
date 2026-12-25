@@ -583,12 +583,8 @@ impl Game {
             zbuf_trashed: self.renderer.get_zbuf_trashed(),
         };
 
-        let save_paths = (0..16)
-            .map(|i| {
-                let mut path = project_path.clone();
-                path.push(&format!("save{}.bin", i + 1));
-                path
-            })
+        let save_paths = (0..savestate_window::count_slots(&project_path, config.quicksave_slot))
+            .map(|slot| savestate_window::slot_path(&project_path, slot))
             .collect::<Vec<_>>();
 
         let mut game_running = true; // false indicates the game closed or crashed, and so advancing is not allowed
@@ -781,7 +777,7 @@ impl Game {
         let mut windows: Vec<(Box<dyn Window>, bool)> = vec![
             (Box::new(game_window::GameWindow::new()), true),
             (Box::new(control_window::ControlWindow::new()), false),
-            (Box::new(savestate_window::SaveStateWindow::new(16)), false),
+            (Box::new(savestate_window::SaveStateWindow::new()), false),
             (Box::new(input_window::InputWindows::new()), false),
             (Box::new(instance_report::InstanceReportWindow::new()), false),
         ];
@@ -1097,7 +1093,7 @@ impl UIState<'_> {
             startup_successful: &self.startup_successful,
             ui_renderer_state: &self.ui_renderer_state,
             fps_text: &fps_text,
-            save_paths: &self.save_paths,
+            save_paths: &mut self.save_paths,
             project_path: &self.project_path,
 
             win_frame_height: self.win_frame_height,
