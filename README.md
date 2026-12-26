@@ -5,6 +5,8 @@ A fork of [OpenGMK](https://github.com/OpenGMK/OpenGMK) with quality-of-life fea
 Ultimately the goal would be to PR these into the  [main codebase](https://github.com/OpenGMK/OpenGMK).
 Each addition has its own branch, and this branch has them all merged
 
+### AI Disclaimer: All of these feature have been coded by Opus 5.6 (Claude).
+
 The formats of savestates and `.gmtas` have been left untouched as to not break ongoing projects.
 
 - [Rewind](#rewind)
